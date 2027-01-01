@@ -986,6 +986,31 @@ class DetailView(QWidget):
         self.editor.setTextCursor(cursor)
         self._refresh_status()
 
+    def clear_prompt(self) -> None:
+        """清空当前载入的条目与草稿状态（用于数据恢复热重载）。"""
+        self._prompt_id = None
+        self._saved_text = ""
+        self._preview_filename = ""
+        self._original_path = ""
+        self._original_filename = ""
+        self._reset_copy_button()
+        self._reset_copy_filename_button()
+        self.title_label.setText("")
+        self.editor.blockSignals(True)
+        self.editor.clear()
+        self.editor.blockSignals(False)
+        self._refresh_prompt_image()
+        self.set_navigation_state(
+            index=None, total=0, has_previous=False, has_next=False
+        )
+        self.editor.setEnabled(False)
+        self.edit_info_button.setEnabled(False)
+        self.change_image_button.setEnabled(False)
+        self.move_button.setEnabled(False)
+        self.choose_image_button.setEnabled(False)
+        self.copy_button.setEnabled(False)
+        self._refresh_status()
+
     def _on_text_changed(self) -> None:
         self._refresh_status()
 

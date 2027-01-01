@@ -350,6 +350,7 @@ class V2Batch1UITests(unittest.TestCase):
                 "QPushButton#detailNextButton:disabled",
                 qss,
             )
+            self.assertIn("QPushButton#backupButton::menu-indicator", qss)
             self.assertIn(
                 "QPushButton#copyFilenameButton:disabled, "
                 "QPushButton#locateOriginalButton:disabled",
@@ -426,13 +427,18 @@ class V2Batch1UITests(unittest.TestCase):
         self.assertTrue(self.win.open_prompt(pid))
         _events(20)
 
-        # 干净状态直接备份
+        # 干净状态通过「备份 ▾ -> 导出数据备份…」直接备份
+        self.assertEqual(self.win.backup_menu_button.text(), "备份 ▾")
+        self.assertEqual(
+            [action.text() for action in self.win.backup_menu.actions()],
+            ["导出数据备份…", "从备份包恢复…"],
+        )
         clean_zip = self.root / "out" / "clean.zip"
         with patch(
             "ui.main_window.QFileDialog.getSaveFileName",
             return_value=(str(clean_zip), "ZIP 备份包 (*.zip)"),
         ), patch("ui.main_window.show_info") as info:
-            self.win.backup_button.click()
+            self.win.backup_export_action.trigger()
             _events(20)
         self.assertTrue(clean_zip.is_file())
         info.assert_called_once()
@@ -469,6 +475,99 @@ class V2Batch1UITests(unittest.TestCase):
             self.assertTrue(self.win._backup_data())
         self.assertEqual(self._read_backed_up_text(save_zip, pid), "草稿1")
         self.assertFalse(self.win.detail_view.has_unsaved_changes())
+
+    def test_restore_button_full_flow_reloads_ui_theme_and_handles_cancel_and_unsaved(
+        self,
+    ) -> None:
+        # 1. 准备待恢复的目标快照（浅色主题 + grid 视图 + 1 个主类 + 1 条带预览图记录）
+        self.win._set_theme("light")
+        self.win._set_sub_view_mode("grid")
+        p_orig = self.db.create_prompt(self.cat_a, "快照条目")
+        img = self._make_source_image("snap.png", (150, 190, 210))
+        self.assertTrue(self.win.open_prompt(p_orig))
+        self.assertTrue(self.win._replace_current_prompt_image(str(img)))
+        self.db.update_prompt_text(p_orig, "快照里的正文")
+        snap_zip = self.root / "out" / "snap.zip"
+        with patch(
+            "ui.main_window.QFileDialog.getSaveFileName",
+            return_value=(str(snap_zip), "ZIP 备份包 (*.zip)"),
+        ), patch("ui.main_window.show_info"):
+            self.assertTrue(self.win._backup_data())
+
+        # 2. 切换为深色主题 + list 视图，改数据并制造详情页未保存草稿
+        self.win._set_theme("dark")
+        self.win._set_sub_view_mode("list")
+        self.db.create_category("恢复后应消失的新分类")
+        self.win.detail_view.editor.setPlainText("恢复前未保存的草稿")
+        _events(20)
+        self.assertTrue(self.win.detail_view.has_unsaved_changes())
+
+        # 2a. 未保存草稿 -> 取消 -> 不弹文件选择框
+        with patch(
+            "ui.main_window.ask_restore_unsaved_action", return_value="cancel"
+        ), patch("ui.main_window.QFileDialog.getOpenFileName") as open_dlg:
+            self.assertFalse(self.win._restore_data())
+        open_dlg.assert_not_called()
+
+        # 2b. 选择无效 ZIP -> 弹警告且不覆盖数据
+        bad_zip = self.root / "out" / "invalid.zip"
+        bad_zip.write_bytes(b"not a zip")
+        with patch(
+            "ui.main_window.ask_restore_unsaved_action", return_value="discard"
+        ), patch(
+            "ui.main_window.QFileDialog.getOpenFileName",
+            return_value=(str(bad_zip), "ZIP 备份包 (*.zip)"),
+        ), patch("ui.main_window.show_warning") as warning:
+            self.assertFalse(self.win._restore_data())
+        self.assertEqual(warning.call_args.args[1], "备份包无效")
+        self.assertEqual(len(self.db.list_categories()), 3)
+
+        # 2c. 选择有效 ZIP -> 二次确认点取消 -> 数据不变
+        with patch(
+            "ui.main_window.ask_restore_unsaved_action", return_value="discard"
+        ), patch(
+            "ui.main_window.QFileDialog.getOpenFileName",
+            return_value=(str(snap_zip), "ZIP 备份包 (*.zip)"),
+        ), patch(
+            "ui.main_window.confirm_restore_backup", return_value=False
+        ):
+            self.assertFalse(self.win._restore_data())
+        self.assertEqual(len(self.db.list_categories()), 3)
+
+        # 2d. 通过菜单动作触发恢复 -> 保存草稿并确认恢复 -> 界面热重载 + 回滚包含草稿
+        captured_info: list[str] = []
+        with patch(
+            "ui.main_window.ask_restore_unsaved_action", return_value="save"
+        ), patch(
+            "ui.main_window.QFileDialog.getOpenFileName",
+            return_value=(str(snap_zip), "ZIP 备份包 (*.zip)"),
+        ), patch(
+            "ui.main_window.confirm_restore_backup", return_value=True
+        ), patch(
+            "ui.main_window.show_info",
+            side_effect=lambda _p, _t, text: captured_info.append(text),
+        ):
+            self.win.backup_restore_action.trigger()
+            _events(20)
+        _events(30)
+
+        self.assertEqual(self.win.current_page, "home")
+        self.assertEqual(self.win._theme, "light")
+        self.assertEqual(self.win._sub_view_mode, "grid")
+        self.assertEqual(self.win.sub_view.view_mode, "grid")
+        self.assertFalse(self.win.detail_view.has_unsaved_changes())
+        self.assertFalse(self.win.detail_view.editor.isEnabled())
+        self.assertFalse(self.win.detail_view.edit_info_button.isEnabled())
+        self.assertFalse(self.win.detail_view.copy_button.isEnabled())
+        self.assertEqual(len(self.db.list_categories()), 2)
+        self.assertEqual(self.db.get_prompt(p_orig)["prompt_text"], "快照里的正文")
+        self.assertTrue(captured_info and "自动回滚备份" in captured_info[0])
+
+        rb_zips = list((self.root / "backups").glob("PromptBook_pre_restore_*.zip"))
+        self.assertEqual(len(rb_zips), 1)
+        self.assertEqual(
+            self._read_backed_up_text(rb_zips[0], p_orig), "恢复前未保存的草稿"
+        )
 
     def _read_backed_up_text(self, archive_path: Path, prompt_id: int) -> str:
         extract_dir = self.root / f"extract_{archive_path.stem}"

@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from backup_utils import BackupSummary
 from image_utils import (
     ImageImportError,
     delete_preview,
@@ -334,6 +335,85 @@ def confirm_delete_prompt(parent: QWidget | None, title: str) -> bool:
 
 UnsavedAction = Literal["save", "discard", "cancel"]
 BackupUnsavedAction = Literal["save", "skip", "cancel"]
+RestoreUnsavedAction = Literal["save", "discard", "cancel"]
+
+
+def build_restore_unsaved_box(
+    parent: QWidget | None,
+    title: str,
+) -> tuple[QMessageBox, QPushButton, QPushButton, QPushButton]:
+    text = "当前提示词有未保存的修改"
+    informative = (
+        f"「{title}」还有未保存的草稿。恢复备份会覆盖当前全部数据，"
+        "是否先保存这份草稿（会一并写入覆盖前自动回滚备份）？"
+    )
+    box = _make_message_box(parent, "恢复前确认", text, informative)
+    save_button = box.addButton(
+        "保存当前并继续", QMessageBox.ButtonRole.AcceptRole
+    )
+    discard_button = box.addButton(
+        "丢弃修改直接继续", QMessageBox.ButtonRole.DestructiveRole
+    )
+    cancel_button = box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(cancel_button)
+    box.setEscapeButton(cancel_button)
+    return box, save_button, discard_button, cancel_button
+
+
+def ask_restore_unsaved_action(
+    parent: QWidget | None, title: str
+) -> RestoreUnsavedAction:
+    box, save_button, discard_button, _cancel_button = build_restore_unsaved_box(
+        parent, title
+    )
+    box.exec()
+    clicked = box.clickedButton()
+    if clicked is save_button:
+        return "save"
+    if clicked is discard_button:
+        return "discard"
+    return "cancel"
+
+
+def build_restore_confirm_box(
+    parent: QWidget | None,
+    summary: BackupSummary,
+) -> tuple[QMessageBox, QPushButton, QPushButton]:
+    missing_note = (
+        f"\n注意：有 {summary.missing_preview_count} 条记录引用的预览图未在备份包中找到。"
+        if summary.missing_preview_count > 0
+        else ""
+    )
+    text = "确认要从该备份包恢复数据吗？"
+    informative = (
+        f"备份文件：{summary.archive_path.name}\n"
+        f"包含主目录：{summary.category_count} 个\n"
+        f"包含提示词：{summary.prompt_count} 条\n"
+        f"包含预览图：{summary.preview_count} 张\n"
+        f"数据库大小：{summary.db_bytes / 1024:.1f} KB"
+        f"{missing_note}\n\n"
+        "恢复将覆盖当前全部提示词、预览图与偏好设置；"
+        "覆盖前会自动将当前数据备份到程序同级 backups/ 目录，方便随时回退。"
+    )
+    box = _make_message_box(parent, "确认恢复备份", text, informative)
+    confirm_button = box.addButton(
+        "确认恢复备份", QMessageBox.ButtonRole.DestructiveRole
+    )
+    cancel_button = box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+    # 破坏性操作默认焦点和 Esc 均落在取消，防止误按回车覆盖数据。
+    box.setDefaultButton(cancel_button)
+    box.setEscapeButton(cancel_button)
+    return box, confirm_button, cancel_button
+
+
+def confirm_restore_backup(
+    parent: QWidget | None, summary: BackupSummary
+) -> bool:
+    box, confirm_button, _cancel_button = build_restore_confirm_box(
+        parent, summary
+    )
+    box.exec()
+    return box.clickedButton() is confirm_button
 
 
 def build_backup_unsaved_box(

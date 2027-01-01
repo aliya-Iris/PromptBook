@@ -323,6 +323,10 @@ QPushButton#backupButton:disabled, QPushButton#detailPrevButton:disabled, QPushB
     color: $disabled_text;
     border-color: $border;
 }
+QPushButton#backupButton::menu-indicator {
+    image: none;
+    width: 0px;
+}
 QLabel#detailPositionLabel {
     color: $muted;
     font-size: 9.5pt;

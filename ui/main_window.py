@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QCloseEvent, QCursor, QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QCloseEvent, QCursor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QPushButton,
     QStackedWidget,
     QVBoxLayout,
@@ -26,8 +27,11 @@ from PySide6.QtWidgets import (
 
 from backup_utils import (
     BackupError,
+    RestoreError,
     create_data_backup,
     default_backup_filename,
+    inspect_backup_archive,
+    restore_data_backup,
 )
 from database import Database
 from image_utils import (
@@ -47,8 +51,10 @@ from .dialogs import (
     ask_delete_category,
     ask_for_prompt,
     ask_move_target,
+    ask_restore_unsaved_action,
     ask_unsaved_action,
     confirm_delete_prompt,
+    confirm_restore_backup,
     show_info,
     show_warning,
 )
@@ -148,7 +154,7 @@ class MainWindow(QMainWindow):
         self.search_edit.setObjectName("globalSearchEdit")
         self.search_edit.setPlaceholderText("搜索主目录、次目录或原文件名…")
         self.search_edit.setClearButtonEnabled(True)
-        self.search_edit.setFixedWidth(300)
+        self.search_edit.setFixedWidth(280)
         self.search_edit.setMinimumHeight(36)
         self.search_edit.setToolTip(
             "只搜索主目录名、次目录标题和原图片文件名，不搜索提示词正文。"
@@ -156,16 +162,22 @@ class MainWindow(QMainWindow):
         navigation_layout.addWidget(
             self.search_edit, 0, Qt.AlignmentFlag.AlignVCenter
         )
-        self.backup_button = QPushButton("备份数据")
-        self.backup_button.setObjectName("backupButton")
-        self.backup_button.setMinimumHeight(36)
-        self.backup_button.setMinimumWidth(88)
-        self.backup_button.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.backup_button.setToolTip(
-            "将当前数据库和本地预览图安全打包为 ZIP 备份"
+        self.backup_menu_button = QPushButton("备份 ▾")
+        self.backup_menu_button.setObjectName("backupButton")
+        self.backup_menu_button.setMinimumHeight(36)
+        self.backup_menu_button.setMinimumWidth(84)
+        self.backup_menu_button.setCursor(
+            QCursor(Qt.CursorShape.PointingHandCursor)
         )
+        self.backup_menu_button.setToolTip("导出数据备份包或从备份包安全恢复")
+        self.backup_menu = QMenu(self.backup_menu_button)
+        self.backup_export_action = QAction("导出数据备份…", self.backup_menu)
+        self.backup_restore_action = QAction("从备份包恢复…", self.backup_menu)
+        self.backup_menu.addAction(self.backup_export_action)
+        self.backup_menu.addAction(self.backup_restore_action)
+        self.backup_menu_button.setMenu(self.backup_menu)
         navigation_layout.addWidget(
-            self.backup_button, 0, Qt.AlignmentFlag.AlignVCenter
+            self.backup_menu_button, 0, Qt.AlignmentFlag.AlignVCenter
         )
         self.theme_button = QPushButton(theme_toggle_text(self._theme))
         self.theme_button.setObjectName("themeToggleButton")
@@ -237,7 +249,8 @@ class MainWindow(QMainWindow):
         self.search_view.category_activated.connect(self.open_category)
         self.search_view.prompt_activated.connect(self.open_prompt)
         self._search_escape_shortcut.activated.connect(self._exit_search)
-        self.backup_button.clicked.connect(self._backup_data)
+        self.backup_export_action.triggered.connect(self._backup_data)
+        self.backup_restore_action.triggered.connect(self._restore_data)
         self.theme_button.clicked.connect(self._toggle_theme)
 
     # ---------- 主题与窗口状态 ----------
@@ -301,7 +314,9 @@ class MainWindow(QMainWindow):
                 self.search_view.prompts,
             )
 
-    def _set_theme(self, theme: str, *, persist: bool = True) -> str:
+    def _set_theme(
+        self, theme: str, *, persist: bool = True, refresh_views: bool = True
+    ) -> str:
         normalized = normalize_theme(theme)
         app = QApplication.instance()
         if app is not None:
@@ -309,7 +324,8 @@ class MainWindow(QMainWindow):
         else:
             self._theme = normalized
         self._update_theme_button()
-        self._refresh_themed_views()
+        if refresh_views:
+            self._refresh_themed_views()
         if persist:
             try:
                 self.db.set_setting("theme", self._theme)
@@ -1299,5 +1315,100 @@ class MainWindow(QMainWindow):
             f"数据库大小：{report.db_bytes / 1024:.1f} KB\n"
             f"预览图数量：{report.preview_count} 张\n"
             f"压缩包大小：{size_mb:.2f} MB",
+        )
+        return True
+
+    def _reload_after_restore(self) -> None:
+        """数据热恢复完成后清空旧缓存并按恢复后的数据库重载全部界面与偏好。"""
+        if self._image_viewer is not None:
+            self._image_viewer.close()
+            self._image_viewer.deleteLater()
+            self._image_viewer = None
+        self._deactivate_search()
+        self.search_view.clear_results()
+        self.detail_view.clear_prompt()
+        self.sub_view.refresh(None, [])
+        self._current_category_id = None
+        self._current_category_name = ""
+        self._current_prompt_id = None
+        self._current_prompt_title = ""
+        self._detail_prev_prompt_id = None
+        self._detail_next_prompt_id = None
+
+        saved_mode = self.db.get_setting("sub_view_mode", "list") or "list"
+        self._sub_view_mode = saved_mode if saved_mode in ("list", "grid") else "list"
+        self.sub_view.set_view_mode(self._sub_view_mode)
+
+        restored_theme = self.db.get_setting("theme", DEFAULT_THEME) or DEFAULT_THEME
+        self._set_theme(restored_theme, persist=False, refresh_views=False)
+        self._show_home()
+
+    def _restore_data(self) -> bool:
+        """从 ZIP 备份包校验、自动存回滚快照并安全热恢复全部数据。"""
+        if (
+            self.current_page == "detail"
+            and self.detail_view.has_unsaved_changes()
+        ):
+            action = ask_restore_unsaved_action(
+                self, self._current_prompt_title
+            )
+            if action == "cancel":
+                return False
+            if action == "save" and not self._save_current_prompt():
+                return False
+
+        selected, _selected_filter = QFileDialog.getOpenFileName(
+            self,
+            "选择数据备份包",
+            "",
+            "ZIP 备份包 (*.zip)",
+        )
+        if not selected:
+            return False
+
+        try:
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                summary = inspect_backup_archive(selected)
+            finally:
+                QApplication.restoreOverrideCursor()
+        except RestoreError as exc:
+            show_warning(self, "备份包无效", str(exc))
+            return False
+
+        if not confirm_restore_backup(self, summary):
+            return False
+
+        try:
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                report = restore_data_backup(
+                    self.db, self.previews_dir, selected
+                )
+            finally:
+                QApplication.restoreOverrideCursor()
+        except RestoreError as exc:
+            show_warning(self, "恢复失败", str(exc))
+            return False
+
+        self._reload_after_restore()
+        self.statusBar().showMessage(
+            f"已恢复备份：{report.archive_path.name}（提示词 {report.prompt_count} 条，预览图 {report.preview_count} 张）",
+            8000,
+        )
+        missing_note = (
+            f"\n注意：有 {report.missing_preview_count} 条记录引用的预览图未在备份包中找到。"
+            if report.missing_preview_count > 0
+            else ""
+        )
+        show_info(
+            self,
+            "恢复完成",
+            "备份数据已安全恢复并生效。\n\n"
+            f"已恢复主目录：{report.category_count} 个\n"
+            f"已恢复提示词：{report.prompt_count} 条\n"
+            f"已恢复预览图：{report.preview_count} 张"
+            f"{missing_note}\n\n"
+            f"覆盖前自动回滚备份：{report.rollback_archive_path}",
         )
         return True
