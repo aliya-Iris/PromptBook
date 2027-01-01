@@ -24,6 +24,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from backup_utils import (
+    BackupError,
+    create_data_backup,
+    default_backup_filename,
+)
 from database import Database
 from image_utils import (
     ImageImportError,
@@ -36,12 +41,15 @@ from image_utils import (
 from .detail_view import DetailView
 from .dialogs import (
     IMAGE_FILE_FILTER,
+    PromptEditResult,
+    ask_backup_unsaved_action,
     ask_for_name,
     ask_delete_category,
     ask_for_prompt,
     ask_move_target,
     ask_unsaved_action,
     confirm_delete_prompt,
+    show_info,
     show_warning,
 )
 from .home_view import HomeView
@@ -95,6 +103,8 @@ class MainWindow(QMainWindow):
         self._current_category_name = ""
         self._current_prompt_id: int | None = None
         self._current_prompt_title = ""
+        self._detail_prev_prompt_id: int | None = None
+        self._detail_next_prompt_id: int | None = None
 
         self.setWindowTitle(APP_TITLE)
         self.setMinimumSize(900, 600)
@@ -147,6 +157,17 @@ class MainWindow(QMainWindow):
         navigation_layout.addWidget(
             self.search_edit, 0, Qt.AlignmentFlag.AlignVCenter
         )
+        self.backup_button = QPushButton("备份数据")
+        self.backup_button.setObjectName("backupButton")
+        self.backup_button.setMinimumHeight(36)
+        self.backup_button.setMinimumWidth(88)
+        self.backup_button.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.backup_button.setToolTip(
+            "将当前数据库和本地预览图安全打包为 ZIP 备份"
+        )
+        navigation_layout.addWidget(
+            self.backup_button, 0, Qt.AlignmentFlag.AlignVCenter
+        )
         self.theme_button = QPushButton(theme_toggle_text(self._theme))
         self.theme_button.setObjectName("themeToggleButton")
         self.theme_button.setMinimumHeight(36)
@@ -198,17 +219,26 @@ class MainWindow(QMainWindow):
         self.sub_view.move_requested.connect(self._move_prompt_from_list)
         self.sub_view.reorder_requested.connect(self._reorder_prompts)
         self.sub_view.view_mode_change_requested.connect(self._set_sub_view_mode)
+        self.sub_view.image_file_dropped.connect(
+            self._create_prompt_from_dropped_image
+        )
         self.detail_view.save_requested.connect(self._save_current_prompt)
         self.detail_view.edit_info_requested.connect(self._edit_current_prompt_info)
         self.detail_view.change_image_requested.connect(
             self._change_current_prompt_image
         )
+        self.detail_view.image_file_dropped.connect(
+            self._replace_current_prompt_image
+        )
         self.detail_view.image_clicked.connect(self._open_image_viewer)
         self.detail_view.move_requested.connect(self._move_current_prompt)
+        self.detail_view.previous_requested.connect(self.open_previous_prompt)
+        self.detail_view.next_requested.connect(self.open_next_prompt)
         self.search_edit.textChanged.connect(self._on_search_text_changed)
         self.search_view.category_activated.connect(self.open_category)
         self.search_view.prompt_activated.connect(self.open_prompt)
         self._search_escape_shortcut.activated.connect(self._exit_search)
+        self.backup_button.clicked.connect(self._backup_data)
         self.theme_button.clicked.connect(self._toggle_theme)
 
     # ---------- 主题与窗口状态 ----------
@@ -470,9 +500,50 @@ class MainWindow(QMainWindow):
         self._current_prompt_id = int(prompt["id"])
         self._current_prompt_title = prompt["title"]
         self.detail_view.load_prompt(prompt)
+        self._refresh_detail_navigation()
         self.stack.setCurrentWidget(self.detail_view)
         self._update_navigation()
         return True
+
+    def _refresh_detail_navigation(self) -> None:
+        """按当前所属主目录的实时顺序更新上一条 / 下一条导航状态。"""
+        if self._current_category_id is None or self._current_prompt_id is None:
+            self._detail_prev_prompt_id = None
+            self._detail_next_prompt_id = None
+            self.detail_view.set_navigation_state(
+                index=None, total=0, has_previous=False, has_next=False
+            )
+            return
+        ordered = self.db.list_prompts(self._current_category_id)
+        ids = [int(row["id"]) for row in ordered]
+        if self._current_prompt_id not in ids:
+            self._detail_prev_prompt_id = None
+            self._detail_next_prompt_id = None
+            self.detail_view.set_navigation_state(
+                index=None, total=len(ids), has_previous=False, has_next=False
+            )
+            return
+        pos = ids.index(self._current_prompt_id)
+        self._detail_prev_prompt_id = ids[pos - 1] if pos > 0 else None
+        self._detail_next_prompt_id = (
+            ids[pos + 1] if pos + 1 < len(ids) else None
+        )
+        self.detail_view.set_navigation_state(
+            index=pos + 1,
+            total=len(ids),
+            has_previous=self._detail_prev_prompt_id is not None,
+            has_next=self._detail_next_prompt_id is not None,
+        )
+
+    def open_previous_prompt(self) -> bool:
+        if self.current_page != "detail" or self._detail_prev_prompt_id is None:
+            return False
+        return self.open_prompt(self._detail_prev_prompt_id)
+
+    def open_next_prompt(self) -> bool:
+        if self.current_page != "detail" or self._detail_next_prompt_id is None:
+            return False
+        return self.open_prompt(self._detail_next_prompt_id)
 
     # ---------- 全局搜索：只切换结果页，不改写任何用户数据 ----------
 
@@ -761,19 +832,9 @@ class MainWindow(QMainWindow):
                 + old_preview,
             )
 
-    def _create_prompt(self) -> None:
-        category_id = self._current_category_id
-        if category_id is None:
-            return
-
-        result = ask_for_prompt(
-            self,
-            mode="create",
-            previews_dir=self.previews_dir,
-        )
-        if result is None:
-            return
-
+    def _save_new_prompt_result(
+        self, category_id: int, result: PromptEditResult
+    ) -> bool:
         new_image = result.new_image
         preview_filename, original_path, original_filename = (
             new_image if new_image is not None else ("", "", "")
@@ -789,21 +850,58 @@ class MainWindow(QMainWindow):
         except (ValueError, TypeError) as exc:
             self._discard_new_preview(new_image)
             show_warning(self, "无法新建次目录", str(exc))
-            return
+            return False
         except sqlite3.IntegrityError:
             self._discard_new_preview(new_image)
             show_warning(
                 self, "新建失败", "所属主目录可能已经被删除，已返回主目录页。"
             )
             self._show_home()
-            return
+            return False
         except sqlite3.Error as exc:
             self._discard_new_preview(new_image)
             show_warning(
                 self, "新建失败", f"写入数据库失败，新预览图已回滚：\n{exc}"
             )
-            return
+            return False
         self._load_sub_page(category_id)
+        return True
+
+    def _create_prompt(self) -> None:
+        category_id = self._current_category_id
+        if category_id is None:
+            return
+
+        result = ask_for_prompt(
+            self,
+            mode="create",
+            previews_dir=self.previews_dir,
+        )
+        if result is None:
+            return
+        self._save_new_prompt_result(category_id, result)
+
+    def _create_prompt_from_dropped_image(self, source_path: str) -> bool:
+        if self.current_page != "sub" or self._current_category_id is None:
+            return False
+        category_id = self._current_category_id
+        try:
+            new_image = import_image(source_path, self.previews_dir)
+        except ImageImportError as exc:
+            show_warning(self, "图片无法使用", str(exc))
+            return False
+
+        default_title = Path(source_path).stem.strip()
+        result = ask_for_prompt(
+            self,
+            mode="create",
+            previews_dir=self.previews_dir,
+            initial_title=default_title,
+            initial_pending_image=new_image,
+        )
+        if result is None:
+            return False
+        return self._save_new_prompt_result(category_id, result)
 
     def _edit_prompt(self, prompt_id: int) -> None:
         prompt = self.db.get_prompt(prompt_id)
@@ -1006,6 +1104,7 @@ class MainWindow(QMainWindow):
         self._current_category_id = int(target["id"])
         self._current_category_name = target["name"]
         self.home_view.refresh(self.db.list_categories())
+        self._refresh_detail_navigation()
         self._update_navigation()
         self.statusBar().showMessage(f"已搬移至「{target['name']}」", 5000)
         return True
@@ -1156,3 +1255,51 @@ class MainWindow(QMainWindow):
             self._image_viewer.deleteLater()
         self._image_viewer = viewer
         viewer.showFullScreen()
+
+    # ---------- 一键安全热备 ----------
+
+    def _backup_data(self) -> bool:
+        """在线热备数据库与本地预览图，导出为标准 data/ 结构 ZIP。"""
+        if (
+            self.current_page == "detail"
+            and self.detail_view.has_unsaved_changes()
+        ):
+            action = ask_backup_unsaved_action(
+                self, self._current_prompt_title
+            )
+            if action == "cancel":
+                return False
+            if action == "save" and not self._save_current_prompt():
+                return False
+
+        default_name = default_backup_filename()
+        selected, _selected_filter = QFileDialog.getSaveFileName(
+            self,
+            "导出数据备份",
+            default_name,
+            "ZIP 备份包 (*.zip)",
+        )
+        if not selected:
+            return False
+
+        try:
+            report = create_data_backup(self.db, self.previews_dir, selected)
+        except BackupError as exc:
+            show_warning(self, "备份失败", str(exc))
+            return False
+
+        size_mb = report.total_bytes / (1024 * 1024)
+        self.statusBar().showMessage(
+            f"备份已完成：{report.archive_path.name}（预览图 {report.preview_count} 张）",
+            6000,
+        )
+        show_info(
+            self,
+            "备份完成",
+            "数据备份包已安全生成。\n\n"
+            f"保存位置：{report.archive_path}\n"
+            f"数据库大小：{report.db_bytes / 1024:.1f} KB\n"
+            f"预览图数量：{report.preview_count} 张\n"
+            f"压缩包大小：{size_mb:.2f} MB",
+        )
+        return True

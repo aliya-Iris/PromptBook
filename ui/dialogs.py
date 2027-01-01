@@ -333,6 +333,42 @@ def confirm_delete_prompt(parent: QWidget | None, title: str) -> bool:
 
 
 UnsavedAction = Literal["save", "discard", "cancel"]
+BackupUnsavedAction = Literal["save", "skip", "cancel"]
+
+
+def build_backup_unsaved_box(
+    parent: QWidget | None,
+    title: str,
+) -> tuple[QMessageBox, QPushButton, QPushButton, QPushButton]:
+    text = "当前提示词有未保存的修改"
+    informative = (
+        f"「{title}」还有未保存的草稿。备份前要先保存吗？"
+        "选择「直接备份已保存内容」不会包含这次尚未保存的改动。"
+    )
+    box = _make_message_box(parent, "备份前确认", text, informative)
+    save_button = box.addButton("保存并备份", QMessageBox.ButtonRole.AcceptRole)
+    skip_button = box.addButton(
+        "直接备份已保存内容", QMessageBox.ButtonRole.DestructiveRole
+    )
+    cancel_button = box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(save_button)
+    box.setEscapeButton(cancel_button)
+    return box, save_button, skip_button, cancel_button
+
+
+def ask_backup_unsaved_action(
+    parent: QWidget | None, title: str
+) -> BackupUnsavedAction:
+    box, save_button, skip_button, _cancel_button = build_backup_unsaved_box(
+        parent, title
+    )
+    box.exec()
+    clicked = box.clickedButton()
+    if clicked is save_button:
+        return "save"
+    if clicked is skip_button:
+        return "skip"
+    return "cancel"
 
 
 def build_unsaved_box(
@@ -377,6 +413,19 @@ def show_warning(parent: QWidget | None, title: str, text: str) -> None:
     box.exec()
 
 
+def show_info(parent: QWidget | None, title: str, text: str) -> None:
+    box = QMessageBox(parent)
+    box.setWindowTitle(title)
+    box.setIcon(QMessageBox.Icon.Information)
+    box.setTextFormat(Qt.TextFormat.PlainText)
+    box.setText(text)
+    box.setModal(True)
+    acknowledge = box.addButton("知道了", QMessageBox.ButtonRole.AcceptRole)
+    box.setDefaultButton(acknowledge)
+    box.setEscapeButton(acknowledge)
+    box.exec()
+
+
 @dataclass(frozen=True)
 class PromptEditResult:
     """次目录弹窗结果；new_image 为 None 表示没有更换图片。"""
@@ -398,6 +447,7 @@ class PromptEditDialog(QDialog):
         current_preview: str = "",
         current_original_path: str = "",
         current_original_filename: str = "",
+        initial_pending_image: tuple[str, str, str] | None = None,
     ) -> None:
         super().__init__(parent)
         if mode not in ("create", "edit"):
@@ -410,7 +460,7 @@ class PromptEditDialog(QDialog):
         self._current_preview = current_preview or ""
         self._current_original_path = current_original_path or ""
         self._current_original_filename = current_original_filename or ""
-        self._pending_image: tuple[str, str, str] | None = None
+        self._pending_image: tuple[str, str, str] | None = initial_pending_image
         self._result: PromptEditResult | None = None
 
         self.setWindowTitle("新建次目录" if mode == "create" else "编辑次目录")
@@ -620,6 +670,7 @@ def ask_for_prompt(
     current_preview: str = "",
     current_original_path: str = "",
     current_original_filename: str = "",
+    initial_pending_image: tuple[str, str, str] | None = None,
 ) -> PromptEditResult | None:
     dialog = PromptEditDialog(
         parent,
@@ -629,6 +680,7 @@ def ask_for_prompt(
         current_preview=current_preview,
         current_original_path=current_original_path,
         current_original_filename=current_original_filename,
+        initial_pending_image=initial_pending_image,
     )
     if dialog.exec() == QDialog.DialogCode.Accepted:
         return dialog.result_data

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
-from PySide6.QtCore import QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QMimeData, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QMouseEvent,
@@ -15,7 +17,37 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
-from image_utils import get_previews_dir, preview_path
+from image_utils import SUPPORTED_EXTENSIONS, get_previews_dir, preview_path
+
+
+@dataclass(frozen=True)
+class DroppedImageCheck:
+    """外部拖入文件 URL 的校验结果。"""
+
+    status: Literal["ok", "ignore", "multiple", "unsupported"]
+    path: str = ""
+
+
+def inspect_dropped_image_urls(
+    mime_data: QMimeData | None,
+) -> DroppedImageCheck:
+    """检查拖放数据是否为单张受支持的本地图片文件。"""
+    if mime_data is None or not mime_data.hasUrls():
+        return DroppedImageCheck("ignore")
+    local_paths = [
+        url.toLocalFile() for url in mime_data.urls() if url.isLocalFile()
+    ]
+    if not local_paths:
+        return DroppedImageCheck("ignore")
+    if len(local_paths) > 1:
+        return DroppedImageCheck("multiple")
+    candidate = Path(local_paths[0])
+    if (
+        candidate.is_file()
+        and candidate.suffix.lower() in SUPPORTED_EXTENSIONS
+    ):
+        return DroppedImageCheck("ok", str(candidate))
+    return DroppedImageCheck("unsupported")
 
 
 def load_preview_pixmap(

@@ -6,7 +6,13 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QPoint, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QPalette
+from PySide6.QtGui import (
+    QDragEnterEvent,
+    QDragLeaveEvent,
+    QDragMoveEvent,
+    QDropEvent,
+    QPalette,
+)
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFrame,
@@ -21,9 +27,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .dialogs import show_warning
 from .image_widgets import (
     RoundedCoverLabel,
     cover_pixmap,
+    inspect_dropped_image_urls,
     load_preview_pixmap,
 )
 from .reorder import (
@@ -323,6 +331,7 @@ class SubView(QWidget):
     move_requested = Signal(int)
     reorder_requested = Signal(int, bool, list)
     view_mode_change_requested = Signal(str)
+    image_file_dropped = Signal(str)
 
     def __init__(
         self,
@@ -345,6 +354,8 @@ class SubView(QWidget):
         self._columns = 3
         self._drag_session: ReorderSession | None = None
         self._drag_pinned: bool | None = None
+        self._drop_active = False
+        self.setAcceptDrops(True)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(32, 26, 32, 28)
@@ -405,6 +416,8 @@ class SubView(QWidget):
         root.addLayout(header)
 
         self.scroll_area = QScrollArea()
+        self.scroll_area.setObjectName("subScrollArea")
+        self.scroll_area.setProperty("dropActive", False)
         self.scroll_area.setWidgetResizable(True)
         self.scroll_area.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll_area.setHorizontalScrollBarPolicy(
@@ -668,3 +681,73 @@ class SubView(QWidget):
         self._drag_pinned = None
         if session is not None:
             session.cancel()
+
+    # ---------- 外部图片拖入新建（不干扰现有卡片排序拖拽） ----------
+
+    def _set_drop_active(self, active: bool) -> None:
+        if self._drop_active == active:
+            return
+        self._drop_active = active
+        self.scroll_area.setProperty("dropActive", active)
+        style = self.scroll_area.style()
+        style.unpolish(self.scroll_area)
+        style.polish(self.scroll_area)
+        self.scroll_area.update()
+
+    def _can_accept_external_drop(self) -> bool:
+        return self._category is not None and self._drag_session is None
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        if not self._can_accept_external_drop():
+            self._set_drop_active(False)
+            event.ignore()
+            return
+        check = inspect_dropped_image_urls(event.mimeData())
+        if check.status == "ignore":
+            self._set_drop_active(False)
+            event.ignore()
+            return
+        self._set_drop_active(check.status == "ok")
+        event.acceptProposedAction()
+
+    def dragMoveEvent(self, event: QDragMoveEvent) -> None:
+        if not self._can_accept_external_drop():
+            self._set_drop_active(False)
+            event.ignore()
+            return
+        check = inspect_dropped_image_urls(event.mimeData())
+        if check.status == "ignore":
+            self._set_drop_active(False)
+            event.ignore()
+            return
+        self._set_drop_active(check.status == "ok")
+        event.acceptProposedAction()
+
+    def dragLeaveEvent(self, event: QDragLeaveEvent) -> None:
+        self._set_drop_active(False)
+        event.accept()
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        self._set_drop_active(False)
+        if not self._can_accept_external_drop():
+            event.ignore()
+            return
+        check = inspect_dropped_image_urls(event.mimeData())
+        if check.status == "ignore":
+            event.ignore()
+            return
+        event.acceptProposedAction()
+        if check.status == "ok":
+            self.image_file_dropped.emit(check.path)
+        elif check.status == "multiple":
+            show_warning(
+                self,
+                "无法导入多张图片",
+                "一次只支持拖入 1 张图片，请单张拖入。",
+            )
+        else:
+            show_warning(
+                self,
+                "不支持的文件格式",
+                "仅支持 PNG、JPG、JPEG、WEBP 或 BMP 图片文件。",
+            )

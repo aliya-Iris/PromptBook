@@ -279,6 +279,45 @@ QPushButton#copyPromptButton[copied="true"] {
     color: $accent_text;
     border-color: $accent;
 }
+QPushButton#copyFilenameButton, QPushButton#locateOriginalButton {
+    background-color: $button_bg;
+    color: $muted;
+    border: 1px solid $border_strong;
+    border-radius: 6px;
+    padding: 3px 10px;
+    min-height: 18px;
+    font-size: 9pt;
+    font-weight: 500;
+}
+QPushButton#copyFilenameButton:hover, QPushButton#locateOriginalButton:hover {
+    color: $text;
+    background-color: $button_hover;
+    border-color: $accent;
+}
+QPushButton#copyFilenameButton[copied="true"] {
+    background-color: $accent;
+    color: $accent_text;
+    border-color: $accent;
+    font-weight: 600;
+}
+QPushButton#backupButton, QPushButton#detailPrevButton, QPushButton#detailNextButton {
+    background-color: $button_bg;
+    color: $text;
+    border: 1px solid $border_strong;
+    border-radius: 7px;
+    padding: 4px 11px;
+    min-height: 20px;
+    font-weight: 500;
+}
+QPushButton#backupButton:hover, QPushButton#detailPrevButton:hover, QPushButton#detailNextButton:hover {
+    background-color: $button_hover;
+    border-color: $accent;
+}
+QLabel#detailPositionLabel {
+    color: $muted;
+    font-size: 9.5pt;
+    font-weight: 600;
+}
 QPushButton#saveButton:disabled {
     background-color: $disabled_bg;
     color: $disabled_text;
@@ -371,6 +410,21 @@ QFrame#imagePlaceholder {
     background-color: $panel;
     border: 1px solid $border;
     border-radius: 10px;
+}
+QFrame#imageDropZone {
+    background: transparent;
+    border: none;
+    border-radius: 10px;
+}
+QFrame#imageDropZone[dropActive="true"] {
+    background-color: $accent_soft;
+    border: 2px dashed $accent;
+    border-radius: 12px;
+}
+QScrollArea#subScrollArea[dropActive="true"] {
+    background-color: $accent_soft;
+    border: 2px dashed $accent;
+    border-radius: 12px;
 }
 QLabel#originalFilename { color: $text; font-weight: 700; }
 QLabel#saveStatus { color: $muted; font-weight: 600; }
