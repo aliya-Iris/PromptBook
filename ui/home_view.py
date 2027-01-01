@@ -236,6 +236,8 @@ class HomeView(QWidget):
 
     def refresh(self, categories: list[dict[str, Any]]) -> None:
         self._auto_scroll_timer.stop()
+        if self._drag_session is not None:
+            self._drag_session.cancel()
         self._drag_session = None
         self._drag_pinned = None
         self._clear_layout(self.rows_layout)

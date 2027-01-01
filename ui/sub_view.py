@@ -456,6 +456,8 @@ class SubView(QWidget):
 
     def _clear_sections(self) -> None:
         self._auto_scroll_timer.stop()
+        if self._drag_session is not None:
+            self._drag_session.cancel()
         self._drag_session = None
         self._drag_pinned = None
         self._clear_layout(self.rows_layout)

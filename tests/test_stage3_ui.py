@@ -32,8 +32,8 @@ APP = QApplication.instance() or QApplication([])
 APP.setQuitOnLastWindowClosed(False)
 
 
-def _events() -> None:
-    QTest.qWait(25)
+def _events(delay_ms: int = 25) -> None:
+    QTest.qWait(delay_ms)
     APP.processEvents()
 
 
@@ -791,7 +791,7 @@ class Stage3UITests(unittest.TestCase):
 
         # 主目录名命中：只列主目录，不把其下不匹配正文的次目录自动带出来。
         self.win.search_edit.setText("dReSs")
-        _events()
+        _events(220)
         self.assertEqual([row.category_id for row in view.category_rows], [summer])
         self.assertEqual(view.prompt_rows, [])
         self.assertEqual(
@@ -824,7 +824,7 @@ class Stage3UITests(unittest.TestCase):
 
         # prompt_text 里的唯一口令严禁命中。
         self.win.search_edit.setText("forbidden_body_token_ABC")
-        _events()
+        _events(220)
         self.assertEqual(view.category_rows, [])
         self.assertEqual(view.prompt_rows, [])
         empty_labels = [
@@ -878,7 +878,7 @@ class Stage3UITests(unittest.TestCase):
         search.setText("碎花")
         _events()
         search.setText("不存在的词")
-        _events()
+        _events(220)
         self.assertEqual(self.win.current_page, "search")
         self.assertEqual(self.win.search_view.query, "不存在的词")
         QTest.keyClick(search, Qt.Key.Key_Escape)
@@ -905,6 +905,42 @@ class Stage3UITests(unittest.TestCase):
         search.clear()
         _events()
         self.assertEqual(self.win.current_page, "home")
+
+    def test_search_debounces_repeated_typing_and_clears_immediately(self) -> None:
+        self._search_fixture()
+        calls: list[str] = []
+        original_search = self.db.search
+
+        def spying_search(query: str):
+            calls.append(query)
+            return original_search(query)
+
+        with patch.object(self.db, "search", side_effect=spying_search):
+            # 首次进入搜索页立即执行
+            self.win.search_edit.setText("w")
+            _events(15)
+            self.assertEqual(self.win.current_page, "search")
+            self.assertEqual(calls, ["w"])
+
+            # 搜索页内连续快速输入，防抖合并成最终一次查询
+            self.win.search_edit.setText("wh")
+            self.win.search_edit.setText("whi")
+            self.win.search_edit.setText("WHITE")
+            _events(30)
+            self.assertEqual(calls, ["w"])
+            _events(220)
+            self.assertEqual(calls, ["w", "WHITE"])
+            self.assertEqual(self.win.search_view.query, "WHITE")
+
+            # 清空搜索框时立即取消防抖并退出搜索页（不延迟）
+            self.win.search_edit.setText("dReSs")
+            self.assertTrue(self.win._search_debounce_timer.isActive())
+            self.win.search_edit.clear()
+            APP.processEvents()
+            self.assertFalse(self.win._search_debounce_timer.isActive())
+            self.assertEqual(self.win.current_page, "home")
+            _events(220)
+            self.assertEqual(calls, ["w", "WHITE"])
 
     def test_search_from_dirty_detail_uses_unsaved_guard_and_cancel_restores_input(self) -> None:
         category_id = self.db.create_category("连衣裙")

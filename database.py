@@ -50,6 +50,12 @@ class Database:
         self.conn = sqlite3.connect(str(self.db_path))
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
+        self.conn.create_function(
+            "pb_casefold",
+            1,
+            lambda value: value.casefold() if isinstance(value, str) else "",
+            deterministic=True,
+        )
         self._create_tables()
 
     def _create_tables(self) -> None:
@@ -90,6 +96,15 @@ class Database:
                 )
                 """
             )
+            self.conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_prompts_category_order
+                ON prompts (category_id, is_pinned DESC, sort_order ASC, id ASC)
+                """
+            )
+            user_version = self.conn.execute("PRAGMA user_version").fetchone()[0]
+            if user_version == 0:
+                self.conn.execute("PRAGMA user_version = 1")
 
     def close(self) -> None:
         try:
@@ -376,10 +391,6 @@ class Database:
         if not needle:
             return {"categories": [], "prompts": []}
 
-        def fold(value: Any) -> str:
-            return value.casefold() if isinstance(value, str) else ""
-
-        self.conn.create_function("pb_casefold", 1, fold, deterministic=True)
         category_rows = self.conn.execute(
             """
             SELECT c.*,

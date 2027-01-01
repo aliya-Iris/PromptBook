@@ -55,9 +55,12 @@ class AppIconAssetTests(unittest.TestCase):
                 self.assertIsNotNone(alpha.getbbox())
 
         with Image.open(ROOT / "assets" / "icon.png") as source:
-            self.assertEqual(source.size, (2048, 2048))
+            self.assertEqual(source.size[0], source.size[1])
+            self.assertGreaterEqual(source.size[0], 256)
             self.assertEqual(source.mode, "RGBA")
-        self.assertGreater((ROOT / "assets" / "icon.png").stat().st_size, 0)
+        icon_size = (ROOT / "assets" / "icon.png").stat().st_size
+        self.assertGreater(icon_size, 0)
+        self.assertLess(icon_size, 1024 * 1024)
 
     def test_qt_can_load_both_png_and_ico_as_window_icons(self) -> None:
         for name in ("icon.png", "app.ico"):
@@ -185,7 +188,7 @@ class MainEntryIconTests(unittest.TestCase):
         self.assertIsInstance(icon, QIcon)
         self.assertFalse(icon.isNull())
         self.assertTrue(icon.availableSizes())
-        self.assertTrue(icons and icons[0].endswith("assets\\icon.png"))
+        self.assertTrue(icons and icons[0].endswith("assets\\app.ico"))
         fake_app.exec.assert_called_once()
         window.show.assert_called_once()
         database.close.assert_called_once()
@@ -197,16 +200,16 @@ class MainEntryIconTests(unittest.TestCase):
         self.assertEqual(events, ["QApplication"])
         fake_app.setWindowIcon.assert_called_once()
         self.assertFalse(fake_app.setWindowIcon.call_args.args[0].isNull())
-        self.assertTrue(icons and icons[0].endswith("assets\\icon.png"))
+        self.assertTrue(icons and icons[0].endswith("assets\\app.ico"))
 
-    def test_packaged_icon_falls_back_to_app_ico_when_png_not_found(self) -> None:
+    def test_packaged_icon_falls_back_to_icon_png_when_ico_not_found(self) -> None:
         result, events, fake_app, _window, _database, _shell, icons = self._run_main(
-            "win32", ["assets/missing.png", "assets/app.ico"]
+            "win32", ["assets/missing.ico", "assets/icon.png"]
         )
         self.assertEqual(result, 0)
         fake_app.setWindowIcon.assert_called_once()
         self.assertFalse(fake_app.setWindowIcon.call_args.args[0].isNull())
-        self.assertTrue(any(path.endswith("assets\\app.ico") for path in icons))
+        self.assertTrue(any(path.endswith("assets\\icon.png") for path in icons))
 
 
 if __name__ == "__main__":

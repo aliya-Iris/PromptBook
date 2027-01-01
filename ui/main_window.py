@@ -8,7 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QCloseEvent, QCursor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -56,6 +56,7 @@ from .theme import (
 )
 
 APP_TITLE = "喵鲸魔导书"
+SEARCH_DEBOUNCE_MS = 150
 
 
 class MainWindow(QMainWindow):
@@ -74,6 +75,11 @@ class MainWindow(QMainWindow):
         self._image_viewer: ImageViewerDialog | None = None
         self._search_origin_widget: QWidget | None = None
         self._search_transition_guard = False
+        self._pending_search_query = ""
+        self._search_debounce_timer = QTimer(self)
+        self._search_debounce_timer.setSingleShot(True)
+        self._search_debounce_timer.setInterval(SEARCH_DEBOUNCE_MS)
+        self._search_debounce_timer.timeout.connect(self._apply_debounced_search)
 
         self._theme = normalize_theme(
             self.db.get_setting("theme", DEFAULT_THEME)
@@ -476,6 +482,8 @@ class MainWindow(QMainWindow):
         self.search_edit.blockSignals(False)
 
     def _deactivate_search(self) -> None:
+        self._search_debounce_timer.stop()
+        self._pending_search_query = ""
         self._search_origin_widget = None
         self._search_escape_shortcut.setEnabled(False)
         self._set_search_text_silently("")
@@ -504,12 +512,12 @@ class MainWindow(QMainWindow):
         query = text.strip()
         if self.current_page == "search":
             if not query:
+                self._search_debounce_timer.stop()
+                self._pending_search_query = ""
                 self._exit_search()
                 return
-            results = self.db.search(query)
-            self.search_view.set_results(
-                query, results["categories"], results["prompts"]
-            )
+            self._pending_search_query = query
+            self._search_debounce_timer.start()
             return
 
         if not query:
@@ -534,6 +542,20 @@ class MainWindow(QMainWindow):
         )
         self.stack.setCurrentWidget(self.search_view)
         self._update_navigation()
+
+    def _apply_debounced_search(self) -> None:
+        if self.current_page != "search":
+            self._pending_search_query = ""
+            return
+        query = self.search_edit.text().strip()
+        self._pending_search_query = ""
+        if not query:
+            self._exit_search()
+            return
+        results = self.db.search(query)
+        self.search_view.set_results(
+            query, results["categories"], results["prompts"]
+        )
 
     # ---------- 未保存检测 ----------
 
@@ -578,6 +600,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if self._confirm_leave_detail():
+            self._search_debounce_timer.stop()
             self._save_window_state()
             event.accept()
         else:

@@ -164,6 +164,11 @@ class DragHandle(QLabel):
             return
         super().mouseReleaseEvent(event)
 
+    def hideEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        if self._pressed or self._active:
+            self.cancel_drag()
+        super().hideEvent(event)
+
 
 class DragPlaceholder(QWidget):
     """与拖动条目同尺寸的淡色虚线占位槽，随目标索引在布局里真实让位。"""

@@ -485,6 +485,59 @@ class DragInteractionTests(unittest.TestCase):
         self._release(sub_drag.handle, sub_edge)
         self.assertEqual([row["id"] for row in self.db.list_prompts(category_id)], prompt_ids)
 
+    def test_handle_hide_and_view_refresh_cancel_active_drag(self) -> None:
+        ids = [self.db.create_category(f"大类{i}") for i in range(3)]
+        self.win._show_home()
+        _events(60)
+        home = self.win.home_view
+        handle = home.rows[0].handle
+        start = self._press(handle)
+        self._move(handle, start + QPoint(0, 40))
+        self.assertTrue(handle.is_dragging)
+        self.assertTrue(handle._filter_installed)
+        self.assertIsNotNone(home._drag_session)
+
+        # 拖拽中隐藏把手应自动取消并清理事件过滤器与抓鼠
+        handle.hide()
+        _events(30)
+        self.assertFalse(handle.is_dragging)
+        self.assertFalse(handle._pressed)
+        self.assertFalse(handle._filter_installed)
+        self.assertIsNone(QWidget.mouseGrabber())
+        self.assertIsNone(home._drag_session)
+        handle.show()
+        _events(30)
+
+        # HomeView.refresh() 置空前应先 cancel 活跃会话
+        session_a = home.rows[0]
+        start_a = self._press(session_a.handle)
+        self._move(session_a.handle, start_a + QPoint(0, 40))
+        active_home_session = home._drag_session
+        self.assertIsNotNone(active_home_session)
+        with patch.object(active_home_session, "cancel", wraps=active_home_session.cancel) as spy_cancel:
+            home.refresh(self.db.list_categories())
+            spy_cancel.assert_called_once()
+        self.assertIsNone(home._drag_session)
+        session_a.handle.cancel_drag()
+
+        # SubView._clear_sections() 置空前应先 cancel 活跃会话
+        cat_id = ids[0]
+        for i in range(3):
+            self.db.create_prompt(cat_id, f"子项{i}")
+        self.win.open_category(cat_id)
+        _events(60)
+        sub = self.win.sub_view
+        sub_row = sub.rows[0]
+        start_b = self._press(sub_row.handle)
+        self._move(sub_row.handle, start_b + QPoint(0, 40))
+        active_sub_session = sub._drag_session
+        self.assertIsNotNone(active_sub_session)
+        with patch.object(active_sub_session, "cancel", wraps=active_sub_session.cancel) as spy_sub_cancel:
+            sub._clear_sections()
+            spy_sub_cancel.assert_called_once()
+        self.assertIsNone(sub._drag_session)
+        sub_row.handle.cancel_drag()
+
 
 if __name__ == "__main__":
     unittest.main()

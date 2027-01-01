@@ -391,6 +391,61 @@ class DatabaseTests(unittest.TestCase):
         self.assertFalse(self.db.update_prompt_info(999_999, title="不存在"))
         self.assertFalse(self.db.update_prompt_image(999_999, "x.jpg", "", ""))
 
+    def test_order_index_user_version_and_casefold_registered_once(self) -> None:
+        # 索引存在
+        indexes = {
+            row["name"]
+            for row in self.db.conn.execute("PRAGMA index_list('prompts')").fetchall()
+        }
+        self.assertIn("idx_prompts_category_order", indexes)
+        index_cols = [
+            row["name"]
+            for row in self.db.conn.execute(
+                "PRAGMA index_info('idx_prompts_category_order')"
+            ).fetchall()
+        ]
+        self.assertEqual(
+            index_cols, ["category_id", "is_pinned", "sort_order", "id"]
+        )
+
+        # 新库 user_version 为 1
+        version = self.db.conn.execute("PRAGMA user_version").fetchone()[0]
+        self.assertEqual(version, 1)
+
+        # 已有非零 user_version 打开时不覆盖
+        with self.db.conn:
+            self.db.conn.execute("PRAGMA user_version = 2")
+        reopened = Database(self.db.db_path)
+        try:
+            self.assertEqual(
+                reopened.conn.execute("PRAGMA user_version").fetchone()[0], 2
+            )
+            cat_id = reopened.create_category("Élégant裙")
+            reopened.create_prompt(cat_id, "WHITE Lace")
+            # 确认 search 不再重复注册自定义函数（使用代理避免 C 扩展只读属性限制）
+            real_conn = reopened.conn
+            create_calls: list[str] = []
+
+            class ConnProxy:
+                def create_function(self, name, *args, **kwargs):
+                    create_calls.append(name)
+                    return real_conn.create_function(name, *args, **kwargs)
+
+                def __getattr__(self, item):
+                    return getattr(real_conn, item)
+
+            reopened.conn = ConnProxy()  # type: ignore[assignment]
+            try:
+                res1 = reopened.search("élégant")
+                res2 = reopened.search("white")
+            finally:
+                reopened.conn = real_conn
+            self.assertEqual(create_calls, [])
+            self.assertEqual(len(res1["categories"]), 1)
+            self.assertEqual(len(res2["prompts"]), 1)
+        finally:
+            reopened.close()
+
 
 if __name__ == "__main__":
     unittest.main()
