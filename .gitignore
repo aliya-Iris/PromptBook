@@ -1,0 +1,29 @@
+# 用户个人提示词库与本地预览图（严禁上传）
+data/
+*.db
+*.sqlite
+*.sqlite3
+
+# Python 虚拟环境与字节码缓存
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# PyInstaller 打包产物与临时构建目录
+dist/
+build/
+*.spec
+
+# 环境变量、密钥与系统杂项文件
+.env
+.env.*
+*.log
+.DS_Store
+Thumbs.db
+desktop.ini

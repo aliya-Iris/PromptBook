@@ -1,0 +1,4 @@
+# PromptBook 运行与打包依赖（Python 3.10+，Windows）
+PySide6==6.12.0
+Pillow==13.0.0
+PyInstaller==6.22.3
