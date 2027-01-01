@@ -83,7 +83,6 @@ class MainWindow(QMainWindow):
         self._image_viewer: ImageViewerDialog | None = None
         self._search_origin_widget: QWidget | None = None
         self._search_transition_guard = False
-        self._pending_search_query = ""
         self._search_debounce_timer = QTimer(self)
         self._search_debounce_timer.setSingleShot(True)
         self._search_debounce_timer.setInterval(SEARCH_DEBOUNCE_MS)
@@ -554,7 +553,6 @@ class MainWindow(QMainWindow):
 
     def _deactivate_search(self) -> None:
         self._search_debounce_timer.stop()
-        self._pending_search_query = ""
         self._search_origin_widget = None
         self._search_escape_shortcut.setEnabled(False)
         self._set_search_text_silently("")
@@ -584,10 +582,8 @@ class MainWindow(QMainWindow):
         if self.current_page == "search":
             if not query:
                 self._search_debounce_timer.stop()
-                self._pending_search_query = ""
                 self._exit_search()
                 return
-            self._pending_search_query = query
             self._search_debounce_timer.start()
             return
 
@@ -616,10 +612,8 @@ class MainWindow(QMainWindow):
 
     def _apply_debounced_search(self) -> None:
         if self.current_page != "search":
-            self._pending_search_query = ""
             return
         query = self.search_edit.text().strip()
-        self._pending_search_query = ""
         if not query:
             self._exit_search()
             return
@@ -1283,7 +1277,11 @@ class MainWindow(QMainWindow):
             return False
 
         try:
-            report = create_data_backup(self.db, self.previews_dir, selected)
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                report = create_data_backup(self.db, self.previews_dir, selected)
+            finally:
+                QApplication.restoreOverrideCursor()
         except BackupError as exc:
             show_warning(self, "备份失败", str(exc))
             return False

@@ -300,6 +300,11 @@ QPushButton#copyFilenameButton[copied="true"] {
     border-color: $accent;
     font-weight: 600;
 }
+QPushButton#copyFilenameButton:disabled, QPushButton#locateOriginalButton:disabled {
+    background-color: $disabled_bg;
+    color: $disabled_text;
+    border-color: $border;
+}
 QPushButton#backupButton, QPushButton#detailPrevButton, QPushButton#detailNextButton {
     background-color: $button_bg;
     color: $text;
@@ -312,6 +317,11 @@ QPushButton#backupButton, QPushButton#detailPrevButton, QPushButton#detailNextBu
 QPushButton#backupButton:hover, QPushButton#detailPrevButton:hover, QPushButton#detailNextButton:hover {
     background-color: $button_hover;
     border-color: $accent;
+}
+QPushButton#backupButton:disabled, QPushButton#detailPrevButton:disabled, QPushButton#detailNextButton:disabled {
+    background-color: $disabled_bg;
+    color: $disabled_text;
+    border-color: $border;
 }
 QLabel#detailPositionLabel {
     color: $muted;

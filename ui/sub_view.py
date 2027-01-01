@@ -737,9 +737,21 @@ class SubView(QWidget):
             event.ignore()
             return
         event.acceptProposedAction()
-        if check.status == "ok":
-            self.image_file_dropped.emit(check.path)
-        elif check.status == "multiple":
+        # 延迟到当前 OLE 拖放返回后再发射信号/弹窗，避免阻塞 Windows 资源管理器。
+        status = check.status
+        dropped_path = check.path
+        QTimer.singleShot(
+            0,
+            self,
+            lambda s=status, p=dropped_path: self._handle_drop_result(s, p),
+        )
+
+    def _handle_drop_result(self, status: str, dropped_path: str) -> None:
+        if not self._can_accept_external_drop():
+            return
+        if status == "ok":
+            self.image_file_dropped.emit(dropped_path)
+        elif status == "multiple":
             show_warning(
                 self,
                 "无法导入多张图片",

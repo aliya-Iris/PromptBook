@@ -98,6 +98,23 @@ class BackupUtilsTests(unittest.TestCase):
         with zipfile.ZipFile(report.archive_path, "r") as archive:
             self.assertEqual(archive.namelist(), ["data/prompts.db"])
 
+    def test_create_backup_skips_system_and_temp_files_in_previews(self) -> None:
+        cid = self.db.create_category("过滤测试")
+        p1 = self._make_preview("a.jpg", (200, 170, 160))
+        self.db.create_prompt(cid, "保留图片", p1, "D:/art/a.png", "a.png")
+        for ignored_name in ("Thumbs.db", "desktop.ini", "draft.tmp", "CACHE.TMP"):
+            (self.previews_dir / ignored_name).write_bytes(b"ignored junk")
+
+        dest = self.root / "backups" / "filtered.zip"
+        report = create_data_backup(self.db, self.previews_dir, dest)
+
+        self.assertEqual(report.preview_count, 1)
+        with zipfile.ZipFile(dest, "r") as archive:
+            self.assertEqual(
+                sorted(archive.namelist()),
+                ["data/previews/a.jpg", "data/prompts.db"],
+            )
+
     def test_create_backup_failure_leaves_no_temp_file(self) -> None:
         out_dir = self.root / "broken"
         out_dir.mkdir(parents=True, exist_ok=True)

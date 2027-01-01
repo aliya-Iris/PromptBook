@@ -270,6 +270,17 @@ class DetailFileActionTests(unittest.TestCase):
         self.assertTrue(kwargs["close_fds"])
         self.assertNotIn(fake_internal, kwargs["env"]["PATH"])
 
+    def test_windows_shell_oserror_falls_back_to_explorer(self) -> None:
+        if os.name != "nt":
+            self.skipTest("仅在 Windows 上验证 Shell API OSError 回退")
+        original = self._make_original("shell 异常目录", "异常回退.png")
+        normalized = os.path.normpath(str(original))
+        with patch(
+            "ui.detail_view.ctypes.WinDLL", side_effect=OSError("mock shell error")
+        ), patch("ui.detail_view._reveal_via_explorer_fallback") as fallback:
+            reveal_in_file_manager(original)
+        fallback.assert_called_once_with(normalized)
+
     def test_windows_shell_pidl_smoke_without_opening_window(self) -> None:
         if os.name != "nt":
             self.skipTest("仅在 Windows 上验证两段式 PIDL 64 位签名")

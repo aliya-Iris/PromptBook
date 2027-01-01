@@ -17,6 +17,19 @@ class BackupError(Exception):
     """创建数据备份包失败。"""
 
 
+_IGNORED_PREVIEW_FILENAMES = frozenset({"thumbs.db", "desktop.ini"})
+
+
+def _should_include_preview_file(path: Path) -> bool:
+    """过滤系统缓存与临时文件，仅打包真实预览图文件。"""
+    if not path.is_file():
+        return False
+    lower_name = path.name.lower()
+    if lower_name in _IGNORED_PREVIEW_FILENAMES:
+        return False
+    return not lower_name.endswith(".tmp")
+
+
 @dataclass(frozen=True)
 class BackupReport:
     """一次成功备份的统计信息。"""
@@ -67,7 +80,11 @@ def create_data_backup(
             preview_files: list[Path] = []
             if previews_path.is_dir():
                 preview_files = sorted(
-                    (item for item in previews_path.iterdir() if item.is_file()),
+                    (
+                        item
+                        for item in previews_path.iterdir()
+                        if _should_include_preview_file(item)
+                    ),
                     key=lambda item: item.name,
                 )
 

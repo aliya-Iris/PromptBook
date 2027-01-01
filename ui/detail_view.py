@@ -148,56 +148,59 @@ def _clean_process_environment() -> Iterator[None]:
 
 def _reveal_via_windows_shell(normalized_path: str) -> bool:
     """通过 Windows 原生 Shell API（两段式 PIDL）在现有桌面壳中定位文件。"""
-    ole32 = ctypes.WinDLL("ole32")
-    ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
-    ole32.CoInitializeEx.restype = ctypes.c_long
-    ole32.CoUninitialize.argtypes = []
-    ole32.CoUninitialize.restype = None
+    try:
+        ole32 = ctypes.WinDLL("ole32")
+        ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        ole32.CoInitializeEx.restype = ctypes.c_long
+        ole32.CoUninitialize.argtypes = []
+        ole32.CoUninitialize.restype = None
 
-    shell32 = ctypes.WinDLL("shell32")
-    shell32.ILCreateFromPathW.argtypes = [ctypes.c_wchar_p]
-    shell32.ILCreateFromPathW.restype = ctypes.c_void_p
-    shell32.ILFindLastID.argtypes = [ctypes.c_void_p]
-    shell32.ILFindLastID.restype = ctypes.c_void_p
-    shell32.SHOpenFolderAndSelectItems.argtypes = [
-        ctypes.c_void_p,
-        ctypes.c_uint32,
-        ctypes.c_void_p,
-        ctypes.c_uint32,
-    ]
-    shell32.SHOpenFolderAndSelectItems.restype = ctypes.c_long
-    shell32.ILFree.argtypes = [ctypes.c_void_p]
-    shell32.ILFree.restype = None
+        shell32 = ctypes.WinDLL("shell32")
+        shell32.ILCreateFromPathW.argtypes = [ctypes.c_wchar_p]
+        shell32.ILCreateFromPathW.restype = ctypes.c_void_p
+        shell32.ILFindLastID.argtypes = [ctypes.c_void_p]
+        shell32.ILFindLastID.restype = ctypes.c_void_p
+        shell32.SHOpenFolderAndSelectItems.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+        ]
+        shell32.SHOpenFolderAndSelectItems.restype = ctypes.c_long
+        shell32.ILFree.argtypes = [ctypes.c_void_p]
+        shell32.ILFree.restype = None
 
-    parent_dir = str(Path(normalized_path).parent)
-    with _clean_process_environment():
-        co_hr = int(ole32.CoInitializeEx(None, _COINIT_APARTMENTTHREADED))
-        should_uninit = co_hr in (0, 1)
-        if co_hr not in (0, 1, _RPC_E_CHANGED_MODE):
-            return False
-
-        folder_pidl = None
-        file_pidl = None
-        try:
-            folder_pidl = shell32.ILCreateFromPathW(parent_dir)
-            file_pidl = shell32.ILCreateFromPathW(normalized_path)
-            if not folder_pidl or not file_pidl:
+        parent_dir = str(Path(normalized_path).parent)
+        with _clean_process_environment():
+            co_hr = int(ole32.CoInitializeEx(None, _COINIT_APARTMENTTHREADED))
+            should_uninit = co_hr in (0, 1)
+            if co_hr not in (0, 1, _RPC_E_CHANGED_MODE):
                 return False
-            child_pidl = shell32.ILFindLastID(file_pidl)
-            if not child_pidl:
-                return False
-            child_arr = (ctypes.c_void_p * 1)(child_pidl)
-            hr = int(
-                shell32.SHOpenFolderAndSelectItems(folder_pidl, 1, child_arr, 0)
-            )
-            return hr == 0
-        finally:
-            if file_pidl:
-                shell32.ILFree(file_pidl)
-            if folder_pidl:
-                shell32.ILFree(folder_pidl)
-            if should_uninit:
-                ole32.CoUninitialize()
+
+            folder_pidl = None
+            file_pidl = None
+            try:
+                folder_pidl = shell32.ILCreateFromPathW(parent_dir)
+                file_pidl = shell32.ILCreateFromPathW(normalized_path)
+                if not folder_pidl or not file_pidl:
+                    return False
+                child_pidl = shell32.ILFindLastID(file_pidl)
+                if not child_pidl:
+                    return False
+                child_arr = (ctypes.c_void_p * 1)(child_pidl)
+                hr = int(
+                    shell32.SHOpenFolderAndSelectItems(folder_pidl, 1, child_arr, 0)
+                )
+                return hr == 0
+            finally:
+                if file_pidl:
+                    shell32.ILFree(file_pidl)
+                if folder_pidl:
+                    shell32.ILFree(folder_pidl)
+                if should_uninit:
+                    ole32.CoUninitialize()
+    except OSError:
+        return False
 
 
 def _shell_execute_explorer(explorer_exe: str, normalized_path: str, parent_dir: str) -> int:
@@ -393,9 +396,21 @@ class ImageDropZone(QFrame):
             event.ignore()
             return
         event.acceptProposedAction()
-        if check.status == "ok":
-            self.image_dropped.emit(check.path)
-        elif check.status == "multiple":
+        # 延迟到当前 OLE 拖放返回后再发射信号/弹窗，避免阻塞 Windows 资源管理器。
+        status = check.status
+        dropped_path = check.path
+        QTimer.singleShot(
+            0,
+            self,
+            lambda s=status, p=dropped_path: self._handle_drop_result(s, p),
+        )
+
+    def _handle_drop_result(self, status: str, dropped_path: str) -> None:
+        if not self._can_accept_drop():
+            return
+        if status == "ok":
+            self.image_dropped.emit(dropped_path)
+        elif status == "multiple":
             show_warning(
                 self,
                 "无法导入多张图片",
@@ -726,15 +741,11 @@ class DetailView(QWidget):
         self.save_shortcut.activated.connect(self._save_from_shortcut)
 
         self.prev_shortcut = QShortcut(QKeySequence("Alt+Left"), self)
-        self.prev_shortcut.setContext(
-            Qt.ShortcutContext.WidgetWithChildrenShortcut
-        )
+        self.prev_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
         self.prev_shortcut.activated.connect(self._trigger_previous_shortcut)
 
         self.next_shortcut = QShortcut(QKeySequence("Alt+Right"), self)
-        self.next_shortcut.setContext(
-            Qt.ShortcutContext.WidgetWithChildrenShortcut
-        )
+        self.next_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
         self.next_shortcut.activated.connect(self._trigger_next_shortcut)
 
         self.set_navigation_state(
@@ -934,11 +945,11 @@ class DetailView(QWidget):
             self.position_label.setText("")
 
     def _trigger_previous_shortcut(self) -> None:
-        if self.prev_button.isEnabled():
+        if self.isVisible() and self.prev_button.isEnabled():
             self.previous_requested.emit()
 
     def _trigger_next_shortcut(self) -> None:
-        if self.next_button.isEnabled():
+        if self.isVisible() and self.next_button.isEnabled():
             self.next_requested.emit()
 
     def _save_from_shortcut(self) -> None:

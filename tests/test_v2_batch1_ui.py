@@ -24,6 +24,7 @@ from database import Database
 from tests.support import make_scratch_dir, remove_scratch_dir
 from ui.dialogs import PromptEditDialog
 from ui.main_window import MainWindow
+from ui.theme import build_stylesheet
 
 APP = QApplication.instance() or QApplication([])
 APP.setQuitOnLastWindowClosed(False)
@@ -164,9 +165,14 @@ class V2Batch1UITests(unittest.TestCase):
 
         with patch("ui.detail_view.show_warning") as warning:
             _send_drop(self.win.detail_view.image_drop_zone, [img1, img2])
+            self.assertFalse(warning.called)
+            _events(20)
             self.assertEqual(warning.call_args.args[1], "无法导入多张图片")
 
+            warning.reset_mock()
             _send_drop(self.win.detail_view.image_drop_zone, [txt])
+            self.assertFalse(warning.called)
+            _events(20)
             self.assertEqual(warning.call_args.args[1], "不支持的文件格式")
 
         self.assertEqual(self.db.get_prompt(pid)["preview_filename"], "")
@@ -237,8 +243,14 @@ class V2Batch1UITests(unittest.TestCase):
 
         with patch("ui.sub_view.show_warning") as warning:
             _send_drop(self.win.sub_view, [img1, img2])
+            self.assertFalse(warning.called)
+            _events(20)
             self.assertEqual(warning.call_args.args[1], "无法导入多张图片")
+
+            warning.reset_mock()
             _send_drop(self.win.sub_view, [bad])
+            self.assertFalse(warning.called)
+            _events(20)
             self.assertEqual(warning.call_args.args[1], "不支持的文件格式")
 
         # 正在卡片拖拽排序时必须忽略外部文件拖放
@@ -328,6 +340,83 @@ class V2Batch1UITests(unittest.TestCase):
         self.assertFalse(self.win.detail_view.next_button.isEnabled())
         self.win.open_previous_prompt()
         self.assertEqual(self.win._current_prompt_id, b1)
+
+    def test_new_action_buttons_have_disabled_stylesheet_rules(self) -> None:
+        for theme in ("dark", "light"):
+            qss = build_stylesheet(theme)
+            self.assertIn(
+                "QPushButton#backupButton:disabled, "
+                "QPushButton#detailPrevButton:disabled, "
+                "QPushButton#detailNextButton:disabled",
+                qss,
+            )
+            self.assertIn(
+                "QPushButton#copyFilenameButton:disabled, "
+                "QPushButton#locateOriginalButton:disabled",
+                qss,
+            )
+
+    def test_detail_prev_next_shortcuts_work_outside_detail_focus_and_ignore_when_hidden(
+        self,
+    ) -> None:
+        p1 = self.db.create_prompt(self.cat_a, "第1条")
+        p2 = self.db.create_prompt(self.cat_a, "第2条")
+        self.assertTrue(self.win.open_prompt(p1))
+        _events(30)
+
+        self.assertEqual(
+            self.win.detail_view.prev_shortcut.context(),
+            Qt.ShortcutContext.WindowShortcut,
+        )
+        self.assertEqual(
+            self.win.detail_view.next_shortcut.context(),
+            Qt.ShortcutContext.WindowShortcut,
+        )
+
+        # 点到第 2 条（此时 next_button 禁用），将焦点切到顶栏按钮后再按 Alt+Left / Alt+Right
+        self.win.detail_view.next_button.click()
+        _events(30)
+        self.assertEqual(self.win._current_prompt_id, p2)
+        self.assertFalse(self.win.detail_view.next_button.isEnabled())
+
+        self.win.theme_button.setFocus()
+        _events(20)
+        QTest.keyClick(
+            self.win.theme_button,
+            Qt.Key.Key_Left,
+            Qt.KeyboardModifier.AltModifier,
+        )
+        _events(30)
+        self.assertEqual(self.win._current_prompt_id, p1)
+
+        self.win.theme_button.setFocus()
+        _events(20)
+        QTest.keyClick(
+            self.win.theme_button,
+            Qt.Key.Key_Right,
+            Qt.KeyboardModifier.AltModifier,
+        )
+        _events(30)
+        self.assertEqual(self.win._current_prompt_id, p2)
+
+        # 返回次目录页后详情页不可见，快捷键和槽函数均不得误触发
+        self.assertTrue(self.win.open_category(self.cat_a))
+        _events(30)
+        self.assertFalse(self.win.detail_view.isVisible())
+        triggered: list[str] = []
+        self.win.detail_view.previous_requested.connect(
+            lambda: triggered.append("prev")
+        )
+        self.win.detail_view._trigger_previous_shortcut()
+        QTest.keyClick(
+            self.win.sub_view,
+            Qt.Key.Key_Left,
+            Qt.KeyboardModifier.AltModifier,
+        )
+        _events(30)
+        self.assertEqual(triggered, [])
+        self.assertEqual(self.win.current_page, "sub")
+        self.assertIsNone(self.win._current_prompt_id)
 
     # ---------- 4. 主窗口顶栏一键备份 ----------
 
